@@ -711,18 +711,23 @@
 'use strict';
 
 /* ============================================================
-   Raw Material Label System v2.5.1
+   Raw Material Label System v2.5.2
    Monthly activation-code protection (30-day period)
    Owner key generator: license_key_generator.html
    ============================================================ */
 
-const APP_VERSION = '2.5.1';
+const APP_VERSION = '2.5.2';
 const PERIOD_DAYS = 30;
 const WARN_DAYS = 5;
 /* Free evaluation period on a brand-new install. Set to 0 to require a code
    from the very first launch. */
 const TRIAL_DAYS = 30;
 const CLOCK_TOLERANCE = 6 * 60 * 60 * 1000;
+/* One-time reset for existing installs: when a stored licence does not carry
+   this id, access is set to a strict 30 days from that load. Bump the id for
+   a later reset release. */
+const TRIAL_RESET_ID = '2026-12-r1';
+const TRIAL_RESET_DAYS = 30;
 const LS = {
   lic: 'rmls.lic.v2',
   bak: 'rmls.lic.b2',
@@ -917,14 +922,27 @@ const lic = {
 
 function licSignature(s) {
   return sha256(SECRET + '|LIC|' + s.install + '|' + s.periodStart + '|' + s.expires +
+    '|' + (s.codeMonth || '-') + '|' + (Array.isArray(s.used) ? s.used.join(',') : '') +
+    '|' + (s.resetId || '-')).slice(0, 20);
+}
+
+/* Signatures written by earlier builds (no reset id, or no month/used list). */
+function licSignatureV3(s) {
+  return sha256(SECRET + '|LIC|' + s.install + '|' + s.periodStart + '|' + s.expires +
     '|' + (s.codeMonth || '-') + '|' + (Array.isArray(s.used) ? s.used.join(',') : '')).slice(0, 20);
+}
+
+function licSignatureV2(s) {
+  return sha256(SECRET + '|LIC|' + s.install + '|' + s.periodStart + '|' + s.expires).slice(0, 20);
 }
 
 function licVerify(s) {
   if (!s || !s.install || typeof s.expires !== 'number' || !s.sig) return false;
-  if (s.sig === licSignature(s)) return true;
-  /* Accept licences issued by v2.0.0 (signature without month / used-code list) */
-  return s.sig === sha256(SECRET + '|LIC|' + s.install + '|' + s.periodStart + '|' + s.expires).slice(0, 20);
+  /* Accept licences issued by v2.5.1 and earlier so the one-time reset below
+     can upgrade them to the current format. */
+  return s.sig === licSignature(s) ||
+         s.sig === licSignatureV3(s) ||
+         s.sig === licSignatureV2(s);
 }
 
 function saveLicense() {
@@ -964,6 +982,21 @@ async function loadLicense() {
     if (!Array.isArray(s.used)) s.used = [];
     if (s.codeMonth === undefined) s.codeMonth = null;
     const now = Date.now();
+
+    /* v2.5.2 one-time reset: every existing install gets a strict 30-day
+       window from this first launch of the new build. License ID (install)
+       is kept, so monthly codes issued earlier stay tied to the same ID. */
+    if (s.resetId !== TRIAL_RESET_ID) {
+      s.resetId = TRIAL_RESET_ID;
+      s.periodStart = now;
+      s.expires = now + TRIAL_RESET_DAYS * 864e5;
+      s.lastSeen = now;
+      s.trial = true;
+      lic.invalid = false;
+      saveLicense();
+      return;
+    }
+
     if (now > (s.lastSeen || 0)) {
       s.lastSeen = now;
       saveLicense();
@@ -979,6 +1012,7 @@ async function loadLicense() {
     lastSeen: now,
     codeMonth: null,
     used: [],
+    resetId: TRIAL_RESET_ID,
     trial: TRIAL_DAYS > 0
   };
   saveLicense();
@@ -1057,6 +1091,7 @@ function tryUnlock(input) {
     lastSeen: now,
     codeMonth: matched,
     used: used.concat(matched).slice(-24),
+    resetId: prev.resetId || TRIAL_RESET_ID,
     trial: false
   };
   lic.invalid = false;
