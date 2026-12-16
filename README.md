@@ -13,9 +13,13 @@ labels without an internet connection.
 
 - **Barcode / scan input** — scan any number of material barcodes in succession,
   or paste the data. Labels are generated automatically.
-- **Auto field detection** — material code, material name, A.R. No., batch/lot,
+- **Auto field detection** – material code, material name, A.R. No., batch/lot,
   mfg date, expiry date, retest date, drum/package no., net qty, manufacturer,
   supplier and storage conditions.
+- **URL extraction** – scan or paste an `https://` link and the page, JSON
+  response or PDF is read in the background; matching material fields are
+  filled automatically. Extracted values stay marked for verification until
+  you confirm them.
 - **Expiry & retest checks** — expired material gets an `EXPIRED` / `RETEST DUE`
   stamp, and near-expiry items are highlighted.
 - **Fill missing data** — if a scan lacks code, name, batch or expiry, type it
@@ -30,6 +34,33 @@ labels without an internet connection.
   default status, all stored locally on the device.
 - **Installable & offline** — install on desktop or tablet and keep working
   without internet.
+
+---
+
+## URL extraction
+
+Scan or paste an `https://` link in the same input box. The app reads the
+source in the background (no tab opens) and fills only fields it can prove from
+explicit label/value pairs:
+
+- **HTML pages** – tables, description lists, microdata, JSON-LD and
+  `Label: value` text.
+- **JSON APIs** – nested keys such as `materialCode`, `batchNo`, `expiryDate`.
+- **PDF files** – text is extracted; the PDF reader is loaded on demand.
+
+Extracted values are marked **URL DATA — VERIFY** and printing asks for
+confirmation until the per-label **I verified** box is ticked. Fields the page
+does not contain are listed as *not found*; nothing is invented, existing
+values are not overwritten, and an `Approved` status on the page is never
+applied automatically.
+
+Limits of a static build: pages that block cross-origin requests (CORS), need a
+login, or render data only with JavaScript cannot be read. This project has no
+backend, so no proxy is included. Only `http`/`https` URLs are accepted;
+localhost, private IPs and internal hostnames are blocked. Fetched content is
+never executed or inserted into the page, requests time out after 15 s and
+responses are capped at 5 MB. The source URL is shown on screen for
+traceability but is not printed on the label.
 
 ---
 
@@ -62,7 +93,9 @@ selected physical label size.
 
 All material data, settings and licence information stay on the device.
 Nothing is uploaded to a server. The app works fully offline after the first
-load.
+load. When you scan a URL, the browser fetches that page directly from the
+site you named; the URL and any extracted values are kept in memory only and
+are not saved to storage.
 
 ---
 
@@ -70,7 +103,9 @@ load.
 
 - Single-file HTML, CSS and vanilla JavaScript
 - Web App Manifest + Service Worker (offline cache)
-- No build step, no external dependencies
+- No build step; no dependencies at load time
+- PDF text extraction loads pdf.js from CDN only when a PDF URL is read, so
+  the core app stays fully offline
 
 ---
 

@@ -284,6 +284,30 @@
   .badge.red{background:var(--red-700);color:#fff}
   .badge.amber{background:#fbbf24;color:#000}
   .badge.grey{background:#64748b;color:#fff}
+  .badge.blue{background:#1d4ed8;color:#fff}
+  .badge.dark{background:#0f172a;color:#fff}
+  .source-box{
+    padding:10px 12px;border:1px solid #cbd5e1;border-left:3px solid #1d4ed8;
+    border-radius:8px;background:#f8fafc;font-size:11.5px;color:#334155;line-height:1.5;
+  }
+  .source-line{display:flex;gap:8px;flex-wrap:wrap;align-items:center;word-break:break-all}
+  .source-line a{color:#1d4ed8;font-weight:600;text-decoration:none}
+  .source-line a:hover{text-decoration:underline}
+  .src-tag{
+    background:#e2e8f0;border-radius:4px;padding:1px 6px;font-size:10px;
+    font-weight:700;letter-spacing:.3px;color:#475569;text-transform:uppercase;
+  }
+  .source-missing{margin-top:4px;color:#b45309;font-weight:600}
+  .verify-row{
+    display:flex;gap:7px;align-items:center;margin-top:7px;
+    font-size:11.5px;font-weight:700;color:#166534;cursor:pointer;
+  }
+  .verify-row input{width:15px;height:15px;accent-color:#16a34a;cursor:pointer}
+  .url-loading{
+    display:inline-block;width:8px;height:8px;border-radius:50%;background:#fff;
+    margin-right:6px;vertical-align:1px;animation:urlPulse 1s ease-in-out infinite;
+  }
+  @keyframes urlPulse{0%,100%{opacity:.3;transform:scale(.75)}50%{opacity:1;transform:scale(1.15)}}
   .empty{
     text-align:center;padding:52px 20px;color:var(--slate-500);
     border:1.5px dashed var(--slate-300);border-radius:var(--radius);background:rgba(255,255,255,.65);
@@ -528,7 +552,7 @@
   <main class="container">
     <section class="card input-card no-print">
       <h2 class="card-title">Scan / paste material data <span class="tag">Auto parse</span></h2>
-      <p class="hint">Scan any number of barcodes in succession, or paste the scan data. Labels are generated automatically. <button class="link-btn" id="sampleBtn" type="button">Load sample data</button></p>
+      <p class="hint">Scan any number of barcodes in succession, or paste the scan data. Labels are generated automatically. Scan/paste an <b>https://</b> URL and its page, JSON or PDF is read in the background to fill the fields. <button class="link-btn" id="sampleBtn" type="button">Load sample data</button></p>
       <textarea id="scanInput" placeholder="Scan or paste barcode data here..." spellcheck="false" autofocus></textarea>
       <div class="input-meta">
         <span class="scan-count" id="scanCount">0 characters</span>
@@ -716,7 +740,7 @@
    Owner key generator: license_key_generator.html
    ============================================================ */
 
-const APP_VERSION = '2.5.2';
+const APP_VERSION = '2.5.3';
 const PERIOD_DAYS = 30;
 const WARN_DAYS = 5;
 /* Free evaluation period on a brand-new install. Set to 0 to require a code
@@ -1487,16 +1511,521 @@ function analyse(raw) {
 
     const isUrl = /^https?:\/\//i.test(b);
     const d = isUrl ? parseUrlRecord(b) : parseFields(b);
-    if (!Object.values(d).some(Boolean)) { out.junk++; return; }
+    if (!isUrl && !Object.values(d).some(Boolean)) { out.junk++; return; }
 
     const key = isUrl ? b.replace(/\s+/g, '').toLowerCase() : b.toLowerCase().replace(/\s+/g, ' ');
     if (seen.has(key)) { out.dups++; return; }
     seen.add(key);
 
-    out.items.push(Object.assign({ d, key }, computeState(d, nearDays)));
+    const item = { d, key };
+    if (isUrl) {
+      item.sourceUrl = b.replace(/\s+/g, '');
+      applyUrlSource(item, urlCacheGet(item.sourceUrl));
+    }
+    out.items.push(Object.assign(item, computeState(item.d, nearDays)));
   });
   return out;
 }
+
+/* ============================================================
+   URL source extraction (background)
+   A scanned or pasted http(s) URL is fetched (never executed)
+   and explicit label/value pairs from HTML, JSON or PDF are
+   mapped onto the existing label fields. Fetched markup is
+   never inserted into the page; only plain text is read.
+   ============================================================ */
+const URL_TIMEOUT_MS = 15000;
+const URL_MAX_BYTES = 5 * 1024 * 1024;
+const URL_MAX_TEXT = 200000;
+const URL_CACHE_MS = 15 * 60 * 1000;
+const URL_ERROR_TTL_MS = 30000;
+const PDFJS_BASE = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/';
+
+const URL_SOURCE_FIELDS = ['code', 'name', 'ar', 'batch', 'mfg', 'exp', 'retest', 'drum', 'qty', 'mfr', 'sup', 'stor'];
+
+/* Normalised key -> label field. Only explicit field names are mapped, so
+   unrelated page text is never turned into material data. */
+const URL_KEY_MAP = {
+  productidentificationcode: 'code', productcode: 'code', materialcode: 'code',
+  itemcode: 'code', matcode: 'code', materialno: 'code', partno: 'code',
+  sku: 'code', productid: 'code', materialid: 'code', itemno: 'code',
+  materialname: 'name', productname: 'name', nameofproduct: 'name', nameoftheapi: 'name',
+  nameoftheproduct: 'name', apiname: 'name', itemname: 'name', materialdescription: 'name',
+  description: 'name', product: 'name', material: 'name',
+  batchno: 'batch', batch: 'batch', batchnumber: 'batch', lotno: 'batch', lot: 'batch',
+  lotnumber: 'batch', batchlot: 'batch', batchlotno: 'batch', batchcode: 'batch',
+  arno: 'ar', analysisreportno: 'ar', analysisno: 'ar', arnumber: 'ar', analysisreport: 'ar',
+  mfgdate: 'mfg', mfgdt: 'mfg', manufacturingdate: 'mfg', dom: 'mfg',
+  dateofmanufacturing: 'mfg', manufacturedon: 'mfg', mfg: 'mfg',
+  expdate: 'exp', expdt: 'exp', expirydate: 'exp', expiry: 'exp', doe: 'exp',
+  dateofexpiry: 'exp', bestbefore: 'exp', exp: 'exp',
+  retestdate: 'retest', retestdt: 'retest', reanalysisdate: 'retest', retest: 'retest',
+  netqty: 'qty', netquantity: 'qty', quantity: 'qty', qty: 'qty',
+  netweight: 'qty', netwt: 'qty', packsize: 'qty',
+  manufacturer: 'mfr', manufacturername: 'mfr', mfgby: 'mfr', mfdby: 'mfr', madeby: 'mfr',
+  supplier: 'sup', suppliername: 'sup', vendor: 'sup', vendorname: 'sup',
+  storage: 'stor', storageconditions: 'stor', storagecondition: 'stor',
+  storagecond: 'stor',
+  drumno: 'drum', drum: 'drum', containerno: 'drum', packageno: 'drum', pkgno: 'drum',
+  materialstatus: 'status', status: 'status', qcstatus: 'status', approvalstatus: 'status'
+};
+
+const urlCache = new Map();
+const urlInflight = new Map();
+
+function urlCacheGet(url) {
+  const entry = urlCache.get(url);
+  if (!entry) return null;
+  const ttl = entry.state === 'error' ? URL_ERROR_TTL_MS : URL_CACHE_MS;
+  if (entry.at && Date.now() - entry.at > ttl) {
+    urlCache.delete(url);
+    return null;
+  }
+  return entry;
+}
+
+function normalizeSourceKey(raw) {
+  return String(raw == null ? '' : raw)
+    .toLowerCase()
+    .replace(/&[a-z]+;/g, ' ')
+    .replace(/[^a-z0-9]+/g, '');
+}
+
+function mapUrlKey(raw) {
+  const n = normalizeSourceKey(raw);
+  if (!n || n.length > 42) return null;
+  if (URL_KEY_MAP[n]) return URL_KEY_MAP[n];
+  const trimmed = n.replace(/(?:no|nos|number|code)$/, '');
+  return URL_KEY_MAP[trimmed] || null;
+}
+
+function cleanSourceValue(raw, key) {
+  let s = String(raw == null ? '' : raw)
+    .replace(/[\u200b-\u200d\ufeff]/g, '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  s = s.replace(/^[:\-\u2013\u2014|]+\s*/, '').replace(/\s*\|+$/, '').trim();
+  if (!s) return '';
+  if ((key === 'mfg' || key === 'exp' || key === 'retest')) {
+    const iso = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s].*)?$/);
+    if (iso) s = iso[1] + '-' + iso[2] + '-' + iso[3];
+    const dmy = s.match(/^(\d{1,2}[\/.\-]\d{1,2}[\/.\-]\d{2,4})\s+\d{1,2}:\d{2}.*$/);
+    if (dmy) s = dmy[1];
+  }
+  return s.length > 240 ? s.slice(0, 240).trim() : s;
+}
+
+function normalizeUrlStatus(raw) {
+  const s = String(raw == null ? '' : raw).toLowerCase();
+  if (!s) return null;
+  if (/\bapproved?\b/.test(s)) return 'approved';
+  if (/quarantine|\bhold\b/.test(s)) return 'quarantine';
+  if (/reject/.test(s)) return 'rejected';
+  if (/under\s*(?:test|analysis)|testing/.test(s)) return 'testing';
+  return null;
+}
+
+function urlErrorText(code) {
+  switch (code) {
+    case 'invalid_url': return 'Only http/https links with a normal host are accepted.';
+    case 'blocked_url': return 'Localhost and private network addresses are blocked.';
+    case 'offline': return 'This device is offline, so the URL was not read.';
+    case 'timeout': return 'The page took too long to respond (timeout).';
+    case 'cors': return 'The site blocked cross-origin access (CORS).';
+    case 'login': return 'The page needs a login and cannot be read.';
+    case 'unavailable': return 'The website returned an error and could not be read.';
+    case 'too_large': return 'The response is too large to read safely.';
+    case 'unsupported': return 'Unsupported file type (HTML, JSON and PDF only).';
+    case 'bad_json': return 'The JSON response could not be parsed.';
+    case 'pdf_support': return 'The PDF reader could not load (internet needed).';
+    case 'pdf_failed': return 'No readable text was found in that PDF.';
+    case 'no_data': return 'No material fields were found on that page.';
+    default: return 'The source could not be read.';
+  }
+}
+
+function shortSourceUrl(url) {
+  try {
+    const u = new URL(url);
+    const s = u.host + (u.pathname === '/' ? '' : u.pathname);
+    return s.length > 70 ? s.slice(0, 67) + '\u2026' : s;
+  } catch (e) {
+    return url.slice(0, 70);
+  }
+}
+
+function isPrivateHost(hostname) {
+  const h = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') ||
+      h.endsWith('.internal') || h.endsWith('.home.arpa') ||
+      h === 'metadata.google.internal') return true;
+
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(h)) {
+    const p = h.split('.').map(Number);
+    if (p.some(n => n > 255)) return true;
+    if (p[0] === 0 || p[0] === 10 || p[0] === 127) return true;
+    if (p[0] === 169 && p[1] === 254) return true;
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return true;
+    if (p[0] === 192 && p[1] === 168) return true;
+    if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return true;
+    return false;
+  }
+
+  if (h.includes(':')) {
+    if (h === '::' || h === '::1') return true;
+    if (/^f[cd][0-9a-f]{0,2}:/.test(h) || /^fe[89ab][0-9a-f]{0,2}:/.test(h)) return true;
+    if (/^::ffff:(?:127|10|192\.168|169\.254)/.test(h)) return true;
+    return false;
+  }
+  return false;
+}
+
+function devPrivateAllowed() {
+  if (window.__RML_ALLOW_PRIVATE_URL__ !== true) return false;
+  const h = (location.hostname || '').toLowerCase();
+  return h === 'localhost' || h === '127.0.0.1' || h === '::1' || h === '[::1]';
+}
+
+function validateUrlForFetch(raw) {
+  let u;
+  try { u = new URL(String(raw).trim()); } catch (e) { return { ok: false, code: 'invalid_url' }; }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return { ok: false, code: 'invalid_url' };
+  if (u.username || u.password) return { ok: false, code: 'invalid_url' };
+  /* Client-side guard only. A server-side proxy must repeat this check. */
+  if (!devPrivateAllowed() && isPrivateHost(u.hostname)) {
+    return { ok: false, code: 'blocked_url' };
+  }
+  return { ok: true, url: u.href };
+}
+
+async function readLimitedBody(res, signal) {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const ab = await res.arrayBuffer();
+    if (ab.byteLength > URL_MAX_BYTES) throw { code: 'too_large' };
+    return new Uint8Array(ab);
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      total += step.value.byteLength;
+      if (total > URL_MAX_BYTES) {
+        try { await reader.cancel(); } catch (e) { /* ignore */ }
+        throw { code: 'too_large' };
+      }
+      chunks.push(step.value);
+    }
+  } catch (err) {
+    if (err && err.code) throw err;
+    throw { code: signal && signal.aborted ? 'timeout' : 'cors' };
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  chunks.forEach(c => { out.set(c, offset); offset += c.byteLength; });
+  return out;
+}
+
+async function fetchSourceRaw(url) {
+  if (!navigator.onLine) throw { code: 'offline' };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* ignore */ } }, URL_TIMEOUT_MS);
+  try {
+    let res;
+    try {
+      res = await fetch(url, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'follow',
+        signal: ctrl.signal,
+        headers: { 'Accept': 'text/html, application/xhtml+xml, application/json, application/pdf, text/plain;q=0.9, */*;q=0.1' }
+      });
+    } catch (err) {
+      throw { code: err && err.name === 'AbortError' ? 'timeout' : 'cors' };
+    }
+    if (res.status === 401 || res.status === 403) throw { code: 'login' };
+    if (!res.ok) throw { code: 'unavailable' };
+    const length = Number(res.headers.get('content-length') || 0);
+    if (length && length > URL_MAX_BYTES) throw { code: 'too_large' };
+    const type = (res.headers.get('content-type') || '').toLowerCase();
+    const buf = await readLimitedBody(res, ctrl.signal);
+    return { type, buf };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function detectSourceFormat(type, buf) {
+  const head = buf && buf.length ? String.fromCharCode.apply(null, buf.slice(0, 5)) : '';
+  if (type.includes('pdf') || head === '%PDF-') return 'pdf';
+  if (type.includes('json')) return 'json';
+  if (type.includes('html') || type.includes('xml')) return 'html';
+  const first = buf && buf.length ? String.fromCharCode(buf[0]) : '';
+  if (first === '{' || first === '[') return 'json';
+  if (type.startsWith('text/') || !type) return 'html';
+  return 'unsupported';
+}
+
+function walkJsonSource(node, put, depth) {
+  depth = depth || 0;
+  if (node == null || depth > 6) return;
+  if (Array.isArray(node)) {
+    node.slice(0, 25).forEach(item => walkJsonSource(item, put, depth + 1));
+    return;
+  }
+  if (typeof node !== 'object') return;
+  Object.keys(node).forEach(k => {
+    const value = node[k];
+    const key = mapUrlKey(k);
+    if (key && (typeof value === 'string' || typeof value === 'number')) {
+      put(key, String(value));
+    } else if (value && typeof value === 'object') {
+      walkJsonSource(value, put, depth + 1);
+    }
+  });
+}
+
+function htmlToPlainText(doc) {
+  const body = doc.body || doc.documentElement;
+  if (!body) return '';
+  const clone = body.cloneNode(true);
+  clone.querySelectorAll('script, style, noscript, template, svg').forEach(n => n.remove());
+  const holder = doc.createElement('div');
+  holder.innerHTML = clone.innerHTML
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(?:p|div|tr|li|h[1-6]|section|article|table|dt|dd|td|th)>/gi, '\n');
+  const text = (holder.textContent || '')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{2,}/g, '\n');
+  return text.slice(0, URL_MAX_TEXT);
+}
+
+function extractFromText(text) {
+  const fields = {};
+  const parsed = parseFields(text);
+  URL_SOURCE_FIELDS.forEach(k => {
+    if (parsed[k]) {
+      const v = cleanSourceValue(parsed[k], k);
+      if (v) fields[k] = v;
+    }
+  });
+  const m = text.match(/(?:material\s*)?(?:status|qc\s*status)\s*[:\-]\s*([A-Za-z][A-Za-z /-]{2,40})/i);
+  return { fields, status: m ? normalizeUrlStatus(m[1]) : null };
+}
+
+function extractFromHtml(html) {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const fields = {};
+  const put = (key, value) => {
+    if (!key || fields[key]) return;
+    const clean = cleanSourceValue(value, key);
+    if (clean) fields[key] = clean;
+  };
+
+  /* Structured data first: it is explicit and reliable. */
+  doc.querySelectorAll('script[type="application/ld+json"], script[type="application/json"]').forEach(sc => {
+    try { walkJsonSource(JSON.parse(sc.textContent || ''), put); } catch (e) { /* ignore bad blocks */ }
+  });
+
+  doc.querySelectorAll('[itemprop]').forEach(el => {
+    const key = mapUrlKey(el.getAttribute('itemprop') || '');
+    if (!key) return;
+    put(key, el.getAttribute('content') || el.getAttribute('datetime') || el.textContent || '');
+  });
+
+  doc.querySelectorAll('meta[content]').forEach(m => {
+    const name = m.getAttribute('name') || m.getAttribute('property') || m.getAttribute('itemprop') || '';
+    if (!/material|product|batch|lot|expir|manufactur|supplier|quantity|storage/i.test(name)) return;
+    const key = mapUrlKey(name);
+    if (key) put(key, m.getAttribute('content') || '');
+  });
+
+  /* Two-column rows: label | value (four cells are read as two pairs). */
+  doc.querySelectorAll('table tr').forEach(tr => {
+    const cells = Array.prototype.slice.call(tr.children)
+      .filter(c => /^(TD|TH)$/i.test(c.tagName))
+      .map(c => cleanSourceValue(c.textContent, 'label'));
+    for (let i = 0; i + 1 < cells.length; i += 2) {
+      const key = mapUrlKey(cells[i]);
+      if (key) put(key, cells[i + 1]);
+    }
+  });
+
+  /* Definition lists: dt -> dd. */
+  doc.querySelectorAll('dl').forEach(dl => {
+    let pending = null;
+    dl.querySelectorAll('dt, dd').forEach(node => {
+      if (node.tagName === 'DT') {
+        pending = mapUrlKey(node.textContent || '');
+      } else if (pending) {
+        put(pending, node.textContent || '');
+        pending = null;
+      }
+    });
+  });
+
+  /* Plain "Label: value" text, using the same parser as barcode data. */
+  const textLayer = extractFromText(htmlToPlainText(doc));
+  URL_SOURCE_FIELDS.forEach(k => {
+    if (!fields[k] && textLayer.fields[k]) fields[k] = textLayer.fields[k];
+  });
+
+  const status = normalizeUrlStatus(fields.status) || textLayer.status;
+  delete fields.status;
+  return { fields, status };
+}
+
+function extractFromJson(text) {
+  let data;
+  try { data = JSON.parse(text); } catch (e) { throw { code: 'bad_json' }; }
+  const fields = {};
+  const put = (key, value) => {
+    if (!key || fields[key]) return;
+    const clean = cleanSourceValue(value, key);
+    if (clean) fields[key] = clean;
+  };
+  walkJsonSource(data, put);
+  const status = normalizeUrlStatus(fields.status);
+  delete fields.status;
+  return { fields, status };
+}
+
+let pdfModulePromise = null;
+function loadPdfJs() {
+  if (!pdfModulePromise) {
+    pdfModulePromise = import(PDFJS_BASE + 'pdf.min.mjs').then(mod => {
+      try { mod.GlobalWorkerOptions.workerSrc = PDFJS_BASE + 'pdf.worker.min.mjs'; } catch (e) { /* ignore */ }
+      return mod;
+    }).catch(() => {
+      pdfModulePromise = null;
+      throw { code: 'pdf_support' };
+    });
+  }
+  return pdfModulePromise;
+}
+
+async function extractPdfText(buf) {
+  const mod = await loadPdfJs();
+  try {
+    const pdf = await mod.getDocument({ data: buf, isEvalSupported: false, useSystemFonts: false }).promise;
+    const pageCount = Math.min(pdf.numPages || 0, 10);
+    let text = '';
+    for (let i = 1; i <= pageCount && text.length < URL_MAX_TEXT; i++) {
+      const page = await pdf.getPage(i);
+      const content = await page.getTextContent();
+      text += content.items.map(item => (item.str || '') + (item.hasEOL ? '\n' : ' ')).join('') + '\n';
+    }
+    try { pdf.destroy(); } catch (e) { /* ignore */ }
+    if (!text.trim()) throw { code: 'pdf_failed' };
+    return text;
+  } catch (err) {
+    if (err && err.code) throw err;
+    throw { code: 'pdf_failed' };
+  }
+}
+
+async function extractUrl(raw) {
+  const check = validateUrlForFetch(raw);
+  if (!check.ok) return { state: 'error', code: check.code };
+
+  try {
+    const resource = await fetchSourceRaw(check.url);
+    const format = detectSourceFormat(resource.type, resource.buf);
+    if (format === 'unsupported') return { state: 'error', code: 'unsupported' };
+
+    const text = new TextDecoder('utf-8').decode(resource.buf);
+    let result;
+    if (format === 'pdf') {
+      result = extractFromText(await extractPdfText(resource.buf));
+    } else if (format === 'json') {
+      result = extractFromJson(text);
+    } else {
+      result = extractFromHtml(text);
+    }
+
+    if (!Object.keys(result.fields).length) return { state: 'error', code: 'no_data' };
+    return { state: 'ok', format, fields: result.fields, status: result.status };
+  } catch (err) {
+    return { state: 'error', code: (err && err.code) || 'unknown' };
+  }
+}
+
+function applyUrlSource(item, entry) {
+  if (!entry) return;
+  if (entry.state === 'loading') { item.urlState = 'loading'; return; }
+  if (entry.state === 'error') {
+    item.urlState = 'error';
+    item.urlError = entry.code;
+    return;
+  }
+
+  item.urlState = 'ok';
+  item.urlFormat = entry.format;
+  item.urlVerified = !!entry.verified;
+  item.unverified = !entry.verified;
+  URL_SOURCE_FIELDS.forEach(k => {
+    const v = entry.fields && entry.fields[k];
+    if (v && !item.d[k]) item.d[k] = v;
+  });
+  if (entry.status && entry.status !== 'approved' && !item.status) item.status = entry.status;
+  if (entry.status === 'approved') item.statusIgnored = true;
+
+  item.urlFound = Object.keys(entry.fields || {});
+  const report = [
+    ['code', 'material code'], ['name', 'material name'], ['batch', 'batch/lot'],
+    ['mfg', 'mfg date'], ['exp', 'expiry / retest'], ['qty', 'quantity'],
+    ['mfr', 'manufacturer'], ['stor', 'storage']
+  ];
+  item.urlMissing = report
+    .filter(pair => !(entry.fields[pair[0]] || (pair[0] === 'exp' && entry.fields.retest)))
+    .map(pair => pair[1]);
+}
+
+function kickUrlExtractions(res) {
+  if (!res || !res.items || !res.items.length) return;
+  res.items.forEach(it => {
+    const url = it.sourceUrl;
+    if (!url) return;
+    const cached = urlCacheGet(url);
+    if (cached && cached.state !== 'loading') return;
+    if (urlInflight.has(url)) return;
+
+    urlCache.set(url, { state: 'loading', at: Date.now() });
+    const job = extractUrl(url).then(entry => {
+      urlCache.set(url, Object.assign({ at: Date.now(), verified: false }, entry));
+      if (entry.state === 'ok') {
+        toast('Source read: ' + Object.keys(entry.fields).length + ' field(s) found. Verify before print.', 'success');
+      } else {
+        toast(urlErrorText(entry.code) + ' Continue with manual entry.', 'error');
+      }
+    }).catch(() => {
+      urlCache.set(url, { state: 'error', code: 'unknown', at: Date.now(), verified: false });
+      toast(urlErrorText('unknown') + ' Continue with manual entry.', 'error');
+    }).then(() => {
+      urlInflight.delete(url);
+      refreshUrlItems();
+    });
+    urlInflight.set(url, job);
+  });
+  refreshUrlItems();
+}
+
+function refreshUrlItems() {
+  if (!lastResults) return;
+  lastResults.items.forEach(it => {
+    if (!it.sourceUrl) return;
+    applyUrlSource(it, urlCacheGet(it.sourceUrl));
+    Object.assign(it, computeState(it.d, settings.nearDays));
+  });
+  render(lastResults);
+}
+
 
 /* ============================================================
    Rendering
@@ -1507,12 +2036,12 @@ function render(res) {
     day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
   });
   const total = res.items.length;
-  const st = STATUSES[statusSel.value] || STATUSES.quarantine;
   const companyName = settings.company || 'Pharmaceutical Quality Control';
   let html = '';
 
   res.items.forEach((it, i) => {
     const d = it.d;
+    const st = STATUSES[it.status] || STATUSES[statusSel.value] || STATUSES.quarantine;
     const cell = (v, strong, key) => {
       if (v) return '<div class="label-val' + (strong ? ' strong' : '') + '">' + esc(v) + '</div>';
       return (key && CRITICAL.includes(key))
@@ -1547,6 +2076,10 @@ function render(res) {
     if (it.near) badges += '<span class="badge amber">' + (it.isRetest ? 'Retest' : 'Expiry') +
       ' within ' + settings.nearDays + ' days</span>';
     if (it.badDate) badges += '<span class="badge grey">Date format not recognised &mdash; verify manually</span>';
+    if (it.urlState === 'loading') badges += '<span class="badge blue"><span class="url-loading"></span>READING SOURCE&hellip;</span>';
+    if (it.urlState === 'error') badges += '<span class="badge grey">SOURCE NOT READ &mdash; check below</span>';
+    if (it.urlState === 'ok' && it.unverified) badges += '<span class="badge amber">URL DATA &mdash; VERIFY</span>';
+    if (it.statusIgnored) badges += '<span class="badge grey">APPROVED on page &mdash; not applied</span>';
 
     const fillBox = it.incomplete ? `
       <div class="fill-box screen-only" data-fill="${i}">
@@ -1560,6 +2093,18 @@ function render(res) {
           <button type="button" class="btn btn-sm fill-save" data-fill="${i}">Save &amp; enable print</button>
           <span class="fill-hint">Values sirf is session ke liye hain.</span>
         </div>
+      </div>` : '';
+
+    const srcBox = it.sourceUrl ? `
+      <div class="source-box screen-only">
+        <div class="source-line">
+          <b>Source:</b>
+          <a href="${esc(it.sourceUrl)}" target="_blank" rel="noopener noreferrer">${esc(shortSourceUrl(it.sourceUrl))}</a>
+          ${it.urlState === 'ok' ? `<span class="src-tag">${esc(it.urlFormat || '')} &middot; ${(it.urlFound || []).length} field(s)</span>` : ''}
+        </div>
+        ${it.urlState === 'error' ? `<div class="source-missing">${esc(urlErrorText(it.urlError))} Fill the missing fields below.</div>` : ''}
+        ${it.urlState === 'ok' && it.urlMissing && it.urlMissing.length ? `<div class="source-missing">Not found on source: ${esc(it.urlMissing.join(', '))}</div>` : ''}
+        ${it.urlState === 'ok' ? `<label class="verify-row"><input type="checkbox" data-verify="${i}" ${it.urlVerified ? 'checked' : ''}> I verified these extracted values</label>` : ''}
       </div>` : '';
 
     html += `
@@ -1583,6 +2128,7 @@ function render(res) {
           <div class="foot-meta">${esc(companyName)} &middot; Label ${i + 1} of ${total} &middot; Printed ${esc(stamp)}</div>
         </div>
       </div>
+      ${srcBox}
       ${fillBox}
       </div>`;
   });
@@ -1603,6 +2149,7 @@ function render(res) {
   const incomplete = res.items.filter(x => x.incomplete).length;
   const expired = res.items.filter(x => x.expired && !x.incomplete).length;
   const near = res.items.filter(x => x.near && !x.incomplete).length;
+  const unverified = res.items.filter(x => x.unverified).length;
   const printable = total - incomplete;
   lastStats = { printable, expired };
 
@@ -1618,6 +2165,7 @@ function render(res) {
   if (incomplete) parts.push('<b class="red">' + incomplete + '</b> incomplete (excluded from print)');
   if (expired) parts.push('<b class="red">' + expired + '</b> expired');
   if (near) parts.push('<b class="amber">' + near + '</b> nearing expiry');
+  if (unverified) parts.push('<b class="amber">' + unverified + '</b> from URL &mdash; verify before print');
   if (res.dups) parts.push(res.dups + ' duplicate scan(s) skipped');
   if (res.junk) parts.push('<b class="amber">' + res.junk + '</b> unreadable scan(s) ignored &mdash; please rescan');
 
@@ -1633,7 +2181,9 @@ function render(res) {
 }
 
 function processData() {
-  render(analyse(scanInput.value.trim()));
+  const res = analyse(scanInput.value.trim());
+  render(res);
+  kickUrlExtractions(res);
 }
 
 /* ============================================================
@@ -1817,8 +2367,24 @@ labelsWrapper.addEventListener('keydown', e => {
   if (btn) btn.click();
 });
 
+/* URL-extracted data: explicit per-label verification, also gated on print. */
+labelsWrapper.addEventListener('change', e => {
+  const cb = e.target.closest('input[data-verify]');
+  if (!cb || !lastResults) return;
+  const it = lastResults.items[Number(cb.dataset.verify)];
+  if (!it || !it.sourceUrl) return;
+  const entry = urlCache.get(it.sourceUrl);
+  if (entry && entry.state === 'ok') entry.verified = cb.checked;
+  it.urlVerified = cb.checked;
+  it.unverified = !cb.checked;
+  render(lastResults);
+});
+
 printBtn.addEventListener('click', () => {
   if (lic.lockVisible) return;
+  const unverified = lastResults ? lastResults.items.filter(x => x.unverified).length : 0;
+  if (unverified &&
+      !confirm(unverified + ' label(s) contain URL-extracted data that you have not verified. Check the values before printing. Print anyway?')) return;
   if (lastStats.expired > 0 &&
       !confirm(lastStats.expired + ' label(s) are for EXPIRED material and will carry an EXPIRED stamp. Print anyway?')) return;
   window.print();
