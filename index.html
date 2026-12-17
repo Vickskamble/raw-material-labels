@@ -364,6 +364,15 @@
   .field input:focus,.field select:focus{border-color:var(--teal-600);box-shadow:0 0 0 3px rgba(13,148,136,.12)}
   .field .desc{font-size:11.5px;color:var(--slate-500);margin-top:4px}
   .field-row{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+  .field label.set-check{
+    display:flex;gap:8px;align-items:flex-start;margin-bottom:0;cursor:pointer;
+    font-size:12.5px;font-weight:700;letter-spacing:0;text-transform:none;
+    color:var(--navy-900);line-height:1.45;
+  }
+  .field label.set-check input{
+    width:16px;height:16px;flex:none;margin:1px 0 0;padding:0;
+    accent-color:var(--teal-600);cursor:pointer;
+  }
   .code-input{
     width:100%;text-align:center;font-family:Consolas,"Courier New",monospace;
     font-size:21px;font-weight:700;letter-spacing:2.5px;
@@ -682,6 +691,10 @@
         <input id="setContact" type="text" maxlength="80" placeholder="e.g. QA IT Support - 98765 43210">
         <div class="desc">Shown on the lock screen when the 30-day period ends.</div>
       </div>
+      <div class="field">
+        <label class="set-check" for="setReader"><input id="setReader" type="checkbox"> Read JavaScript-rendered pages via reader service (r.jina.ai)</label>
+        <div class="desc">When ON, links that block cross-origin access or show no direct data are re-read through r.jina.ai, a third-party page reader. The scanned URL is sent to r.jina.ai for that read. Known sites such as Smart Consumer are read through their own API and are not sent to the reader. Works only while online.</div>
+      </div>
       <p class="tiny">Settings are stored only on this computer. They are never uploaded anywhere.</p>
     </div>
     <div class="modal-foot">
@@ -740,7 +753,7 @@
    Owner key generator: license_key_generator.html
    ============================================================ */
 
-const APP_VERSION = '2.5.4';
+const APP_VERSION = '2.5.5';
 const PERIOD_DAYS = 30;
 const WARN_DAYS = 5;
 /* Free evaluation period on a brand-new install. Set to 0 to require a code
@@ -1147,7 +1160,8 @@ const DEFAULT_SETTINGS = {
   note: 'For internal use only',
   nearDays: 90,
   status: 'quarantine',
-  contact: ''
+  contact: '',
+  readerFallback: false
 };
 
 function loadSettings() {
@@ -1158,6 +1172,7 @@ function loadSettings() {
   } catch (e) { /* ignore */ }
   s.nearDays = Math.min(365, Math.max(1, parseInt(s.nearDays, 10) || 90));
   if (!STATUSES[s.status]) s.status = 'quarantine';
+  s.readerFallback = s.readerFallback === true;
   return s;
 }
 
@@ -1307,10 +1322,10 @@ function fillLicenseModal(st) {
    Parsing engine (unchanged behaviour)
    ============================================================ */
 const LABELS = {
-  code:  'Product\\s*Identification\\s*Code|Product\\s*Code|Material\\s*Code|Item\\s*Code|\\bMat\\b',
+  code:  'Product\\s*Identification\\s*Code|Product\\s*Code|Material\\s*Code|Item\\s*Code|\\bMat\\b|GTIN',
   name:  'Name\\s*of\\s*the\\s*API|Name\\s*of\\s*(?:the\\s*)?Product|NAME\\s*OF\\s*PRODUCT|API\\s*Name|Material\\s*Name|Product\\s*Name|Description|\\bDesc\\b|(?<!Supplier\\s)(?<!Vendor\\s)(?<!Manufacturer\\s)(?<!Brand\\s)(?<!Trade\\s)(?<!Product\\s)(?<!Company\\s)(?<!Unit\\s)Name',
   ar:    'A\\.?R\\.?\\s*No\\.?|Analysis\\s*Report\\s*No\\.?|Analysis\\s*No\\.?',
-  batch: 'Batch\\s*No\\.?|(?<![A-Za-z])Lot\\s*No\\.?|\\bBatch\\b|(?<![A-Za-z])Lot\\b',
+  batch: 'Batch\\s*No\\.?|Batch\\s*ID|(?<![A-Za-z])Lot\\s*No\\.?|\\bBatch\\b|(?<![A-Za-z])Lot\\b',
   mfg:   'Mfg\\.?\\s*Dt\\.?|Mfg\\.?\\s*Date|MFG\\s*\\.?\\s*DATE|Manufacturing\\s*Date|Date\\s*of\\s*Manufacturing|\\bDOM\\b|\\bMfg\\b(?!\\s*\\.?\\s*(?:Lic|BY))',
   exp:   'Expiry\\s*Dt\\.?|Expiry\\s*Date|Exp\\.?\\s*Dt\\.?|Exp\\.?\\s*Date|EXP\\s*\\.?\\s*DATE|ExpiryDt\\.?|\\bExp\\b(?!\\s*\\.?\\s*Lic)|\\bDOE\\b',
   retest:'Retest\\s*(?:Dt\\.?|Date)|Re-?test\\s*(?:Dt\\.?|Date)',
@@ -1548,12 +1563,12 @@ const URL_SOURCE_FIELDS = ['code', 'name', 'ar', 'batch', 'mfg', 'exp', 'retest'
 const URL_KEY_MAP = {
   productidentificationcode: 'code', productcode: 'code', materialcode: 'code',
   itemcode: 'code', matcode: 'code', materialno: 'code', partno: 'code',
-  sku: 'code', productid: 'code', materialid: 'code', itemno: 'code',
+  sku: 'code', productid: 'code', materialid: 'code', itemno: 'code', gtin: 'code',
   materialname: 'name', productname: 'name', nameofproduct: 'name', nameoftheapi: 'name',
   nameoftheproduct: 'name', apiname: 'name', itemname: 'name', materialdescription: 'name',
   description: 'name', product: 'name', material: 'name',
   batchno: 'batch', batch: 'batch', batchnumber: 'batch', lotno: 'batch', lot: 'batch',
-  lotnumber: 'batch', batchlot: 'batch', batchlotno: 'batch', batchcode: 'batch',
+  lotnumber: 'batch', batchlot: 'batch', batchlotno: 'batch', batchcode: 'batch', batchid: 'batch',
   arno: 'ar', analysisreportno: 'ar', analysisno: 'ar', arnumber: 'ar', analysisreport: 'ar',
   mfgdate: 'mfg', mfgdt: 'mfg', manufacturingdate: 'mfg', dom: 'mfg',
   dateofmanufacturing: 'mfg', manufacturedon: 'mfg', mfg: 'mfg',
@@ -1931,27 +1946,37 @@ async function extractPdfText(buf) {
 }
 
 /* ============================================================
-   Smart Consumer (GS1 India / DataKart Trace) links
-   smartconsumer.org.in pages are a JavaScript app: the HTML is an
-   empty shell and the site blocks cross-origin page reads (CORS).
-   Its public trace API does send CORS headers, so the trace or
-   product JSON is requested directly and mapped to label fields.
+   Site adapters — JavaScript-rendered sites with a public JSON API
+   A matching URL is read through the site's own API instead of its
+   HTML (such pages are JS shells and usually block CORS).
+
+   To support a new site, add one object to SITE_ADAPTERS:
+     id      short unique name (shown as the source format tag)
+     label   human-readable description
+     match   RegExp tested against the full scanned URL
+     apis(u) called with the parsed URL object; returns the API
+             requests to try in order, each { url, pick(json) }
+             where pick() returns a fields object (label field keys)
+             or null when the response has no usable data.
    ============================================================ */
+const SITE_ADAPTERS = [
+  {
+    id: 'smartconsumer',
+    label: 'Smart Consumer (GS1 India / DataKart Trace)',
+    match: /^https?:\/\/(?:www\.)?smartconsumer\.org\.in(?::\d+)?(?:\/|$)/i,
+    apis: smartConsumerApis
+  }
+];
+
 const SMARTCONSUMER_ORIGIN = 'https://smartconsumer.org.in';
 
-/* Returns the API endpoints for a Smart Consumer URL, or null when the
-   link is some other site. GS1 trace links (/00/<sscc>, /01/<gtin>/10/<batch>
-   and their /21/, /91/ variants) use the trace API; plain product pages
-   (/01/<gtin> or /gtin/<gtin>) use the product detail API. */
-function smartConsumerApi(rawUrl) {
-  let u;
-  try { u = new URL(rawUrl); } catch (e) { return null; }
-  const host = u.hostname.toLowerCase();
-  if (host !== 'smartconsumer.org.in' && host !== 'www.smartconsumer.org.in') return null;
-
+/* GS1 trace links (/00/<sscc>, /01/<gtin>/10/<batch> and their /21/,
+   /91/ variants) use the trace API; plain product pages (/01/<gtin> or
+   /gtin/<gtin>) use the product detail API. */
+function smartConsumerApis(u) {
   const path = u.pathname.replace(/\/+$/, '') || '/';
   let segs;
-  try { segs = path.split('/').filter(Boolean).map(decodeURIComponent); } catch (e) { return null; }
+  try { segs = path.split('/').filter(Boolean).map(decodeURIComponent); } catch (e) { return []; }
   const canonical = SMARTCONSUMER_ORIGIN + path + (u.search || '');
 
   const ai = segs[0];
@@ -1959,11 +1984,20 @@ function smartConsumerApi(rawUrl) {
   const isTrace = (ai === '00' && segs.length >= 2) ||
     (ai === '01' && !!gtin && segs.length > 2 && ['10', '21', '91'].indexOf(segs[2]) !== -1);
 
-  return {
-    gtin: gtin,
-    traceUrl: isTrace ? SMARTCONSUMER_ORIGIN + '/trace/get_authenticate_url?url=' + encodeURIComponent(canonical) : '',
-    productUrl: gtin ? SMARTCONSUMER_ORIGIN + '/trace/product_detail?scan_type=websc&gtin=' + encodeURIComponent(gtin) : ''
-  };
+  const apis = [];
+  if (isTrace) {
+    apis.push({
+      url: SMARTCONSUMER_ORIGIN + '/trace/get_authenticate_url?url=' + encodeURIComponent(canonical),
+      pick: j => (j && j.status === true && j.data) ? smartConsumerTraceFields(j.data) : null
+    });
+  }
+  if (gtin) {
+    apis.push({
+      url: SMARTCONSUMER_ORIGIN + '/trace/product_detail?scan_type=websc&gtin=' + encodeURIComponent(gtin),
+      pick: j => smartConsumerProductFields(j)
+    });
+  }
+  return apis;
 }
 
 async function fetchJsonSource(apiUrl) {
@@ -2058,55 +2092,158 @@ function smartConsumerProductFields(json) {
   return fields;
 }
 
-async function extractSmartConsumer(api) {
+function siteAdapterFor(url) {
+  for (let i = 0; i < SITE_ADAPTERS.length; i++) {
+    if (SITE_ADAPTERS[i].match.test(url)) return SITE_ADAPTERS[i];
+  }
+  return null;
+}
+
+async function extractWithAdapter(adapter, url) {
+  let u;
+  try { u = new URL(url); } catch (e) { return { state: 'error', code: 'invalid_url' }; }
+  let apis;
+  try { apis = adapter.apis(u) || []; } catch (e) { apis = []; }
   try {
-    if (api.traceUrl) {
-      const res = await fetchJsonSource(api.traceUrl);
-      if (res.ok && res.data && res.data.status === true && res.data.data) {
-        const fields = smartConsumerTraceFields(res.data.data);
-        if (Object.keys(fields).length) return { state: 'ok', format: 'json', fields: fields, status: null };
+    for (let i = 0; i < apis.length; i++) {
+      const res = await fetchJsonSource(apis[i].url);
+      if (!res.ok) continue;
+      let fields = null;
+      try { fields = apis[i].pick(res.data); } catch (e) { fields = null; }
+      if (fields && Object.keys(fields).length) {
+        return { state: 'ok', format: adapter.id, fields: fields, status: null };
       }
     }
-    if (api.productUrl) {
-      const res = await fetchJsonSource(api.productUrl);
-      if (res.ok) {
-        const fields = smartConsumerProductFields(res.data);
-        if (Object.keys(fields).length) return { state: 'ok', format: 'json', fields: fields, status: null };
-      }
-    }
-    return { state: 'error', code: 'no_data' };
   } catch (err) {
     return { state: 'error', code: (err && err.code) || 'unknown' };
   }
+  return { state: 'error', code: 'no_data' };
+}
+
+/* ============================================================
+   Reader fallback for unknown JavaScript-rendered pages
+   Optional (Settings > Reader fallback): when a page blocks
+   cross-origin reads or renders its data with JavaScript, r.jina.ai
+   is asked to render it and return readable text. The scanned URL
+   is sent to r.jina.ai, so it stays off until the user enables it.
+   ============================================================ */
+const READER_BASE = 'https://r.jina.ai/';
+const READER_TIMEOUT_MS = 25000;
+
+function markdownToText(md) {
+  return String(md || '')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*|__|`/g, '')
+    .replace(/^\s{0,3}#{1,6}\s+/gm, '')
+    .replace(/\r/g, '')
+    .slice(0, URL_MAX_TEXT);
+}
+
+/* Markdown tables from the reader ("| Label | value |") are read as pairs. */
+function extractMarkdownTables(text) {
+  const fields = {};
+  String(text || '').split('\n').forEach(line => {
+    if (line.indexOf('|') === -1) return;
+    const cells = line.split('|').map(c => cleanSourceValue(c, 'label')).filter(Boolean);
+    if (cells.length < 2) return;
+    for (let i = 0; i + 1 < cells.length; i += 2) {
+      const key = mapUrlKey(cells[i]);
+      if (!key || key === 'status' || fields[key] || URL_SOURCE_FIELDS.indexOf(key) === -1) continue;
+      const v = cleanSourceValue(cells[i + 1], key);
+      if (v) fields[key] = v;
+    }
+  });
+  return fields;
+}
+
+async function fetchReaderText(url) {
+  if (!navigator.onLine) throw { code: 'offline' };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* ignore */ } }, READER_TIMEOUT_MS);
+  try {
+    let res;
+    try {
+      res = await fetch(READER_BASE + url, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'follow',
+        signal: ctrl.signal,
+        headers: { 'Accept': 'text/plain' }
+      });
+    } catch (err) {
+      throw { code: err && err.name === 'AbortError' ? 'timeout' : 'cors' };
+    }
+    if (!res.ok) throw { code: 'unavailable' };
+    const length = Number(res.headers.get('content-length') || 0);
+    if (length && length > URL_MAX_BYTES) throw { code: 'too_large' };
+    const buf = await readLimitedBody(res, ctrl.signal);
+    return new TextDecoder('utf-8').decode(buf);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function extractViaReader(url) {
+  let raw;
+  try { raw = await fetchReaderText(url); } catch (e) { return null; }
+  const full = markdownToText(raw);
+  if (!full.trim()) return null;
+  const tableFields = extractMarkdownTables(full);
+  /* Table rows are read separately, so they do not leak into a text field value. */
+  const text = full.split('\n').filter(line => line.indexOf('|') === -1).join('\n');
+  const result = extractFromText(text);
+  const fields = result.fields || {};
+  Object.keys(tableFields).forEach(k => {
+    if (!fields[k] && URL_SOURCE_FIELDS.indexOf(k) !== -1) fields[k] = tableFields[k];
+  });
+  if (!Object.keys(fields).length) return null;
+  return { state: 'ok', format: 'reader', fields: fields, status: result.status || null };
+}
+
+async function extractDirect(checkUrl) {
+  const resource = await fetchSourceRaw(checkUrl);
+  const format = detectSourceFormat(resource.type, resource.buf);
+  if (format === 'unsupported') return { state: 'error', code: 'unsupported' };
+
+  const text = new TextDecoder('utf-8').decode(resource.buf);
+  let result;
+  if (format === 'pdf') {
+    result = extractFromText(await extractPdfText(resource.buf));
+  } else if (format === 'json') {
+    result = extractFromJson(text);
+  } else {
+    result = extractFromHtml(text);
+  }
+
+  if (!Object.keys(result.fields).length) return { state: 'error', code: 'no_data' };
+  return { state: 'ok', format, fields: result.fields, status: result.status };
 }
 
 async function extractUrl(raw) {
   const check = validateUrlForFetch(raw);
   if (!check.ok) return { state: 'error', code: check.code };
 
+  const adapter = siteAdapterFor(check.url);
+  if (adapter) return await extractWithAdapter(adapter, check.url);
+
+  let direct;
   try {
-    const smart = smartConsumerApi(check.url);
-    if (smart) return await extractSmartConsumer(smart);
-
-    const resource = await fetchSourceRaw(check.url);
-    const format = detectSourceFormat(resource.type, resource.buf);
-    if (format === 'unsupported') return { state: 'error', code: 'unsupported' };
-
-    const text = new TextDecoder('utf-8').decode(resource.buf);
-    let result;
-    if (format === 'pdf') {
-      result = extractFromText(await extractPdfText(resource.buf));
-    } else if (format === 'json') {
-      result = extractFromJson(text);
-    } else {
-      result = extractFromHtml(text);
-    }
-
-    if (!Object.keys(result.fields).length) return { state: 'error', code: 'no_data' };
-    return { state: 'ok', format, fields: result.fields, status: result.status };
+    direct = await extractDirect(check.url);
   } catch (err) {
-    return { state: 'error', code: (err && err.code) || 'unknown' };
+    direct = { state: 'error', code: (err && err.code) || 'unknown' };
   }
+  if (direct.state === 'ok') return direct;
+
+  /* Optional fallback: let r.jina.ai render pages that block CORS or
+     build their content with JavaScript, then parse its readable text. */
+  const code = direct.code;
+  if (settings.readerFallback && (code === 'cors' || code === 'no_data')) {
+    const reader = await extractViaReader(check.url);
+    if (reader) return reader;
+  }
+  return direct;
 }
 
 function applyUrlSource(item, entry) {
@@ -2255,7 +2392,7 @@ function render(res) {
           <a href="${esc(it.sourceUrl)}" target="_blank" rel="noopener noreferrer">${esc(shortSourceUrl(it.sourceUrl))}</a>
           ${it.urlState === 'ok' ? `<span class="src-tag">${esc(it.urlFormat || '')} &middot; ${(it.urlFound || []).length} field(s)</span>` : ''}
         </div>
-        ${it.urlState === 'error' ? `<div class="source-missing">${esc(urlErrorText(it.urlError))} Fill the missing fields below.</div>` : ''}
+        ${it.urlState === 'error' ? `<div class="source-missing">${esc(urlErrorText(it.urlError))} Fill the missing fields below.${(it.urlError === 'cors' || it.urlError === 'no_data') && !settings.readerFallback ? ' For JavaScript-rendered pages, enable Reader fallback in Settings.' : ''}</div>` : ''}
         ${it.urlState === 'ok' && it.urlMissing && it.urlMissing.length ? `<div class="source-missing">Not found on source: ${esc(it.urlMissing.join(', '))}</div>` : ''}
         ${it.urlState === 'ok' ? `<label class="verify-row"><input type="checkbox" data-verify="${i}" ${it.urlVerified ? 'checked' : ''}> I verified these extracted values</label>` : ''}
       </div>` : '';
@@ -2472,6 +2609,7 @@ function fillSettingsForm() {
   document.getElementById('setNearDays').value = settings.nearDays;
   document.getElementById('setStatus').value = settings.status;
   document.getElementById('setContact').value = settings.contact || '';
+  document.getElementById('setReader').checked = !!settings.readerFallback;
 }
 
 function applySettings(rerender) {
@@ -2590,7 +2728,12 @@ document.getElementById('saveSettingsBtn').addEventListener('click', () => {
   settings.nearDays = near;
   settings.status = document.getElementById('setStatus').value;
   settings.contact = document.getElementById('setContact').value.trim().slice(0, 80);
+  const readerOn = document.getElementById('setReader').checked;
+  const readerChanged = settings.readerFallback !== readerOn;
+  settings.readerFallback = readerOn;
   persistSettings();
+  /* Re-try failed URLs right away when the reader fallback was toggled. */
+  if (readerChanged) urlCache.clear();
   applySettings(true);
   closeModal(settingsModal);
   toast('Settings saved.', 'success');

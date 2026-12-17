@@ -54,22 +54,36 @@ does not contain are listed as *not found*; nothing is invented, existing
 values are not overwritten, and an `Approved` status on the page is never
 applied automatically.
 
-**Smart Consumer (GS1 India) links** such as
-`https://smartconsumer.org.in/00/<SSCC>` or
-`https://smartconsumer.org.in/01/<GTIN>/10/<batch>` are read through the site's
-CORS-enabled trace API instead of the page HTML (the page itself is a
-JavaScript app that blocks cross-origin reads). Product name, GTIN, batch,
-mfg/expiry date, manufacturing location, SSCC, net weight and storage condition
-are filled from the trace data. Plain product links (`/01/<GTIN>`) fill only
-product name, GTIN and company, because a product page has no batch or expiry
-data.
+**Site adapters (JavaScript-rendered sites with a public API).** A matching URL
+is read through the site's own CORS-enabled JSON API instead of its HTML.
+`SITE_ADAPTERS` in `index.html` is the registry; one entry per site:
+
+- `id` – short source tag shown on screen
+- `match` – RegExp tested against the scanned URL
+- `apis(u)` – returns the API requests to try, each `{ url, pick(json) }`,
+  where `pick()` maps the response to label fields (`code`, `name`, `batch`,
+  `mfg`, `exp`, `qty`, `mfr`, `stor`, …)
+
+**Smart Consumer (GS1 India)** is the first adapter
+(`https://smartconsumer.org.in/00/<SSCC>`,
+`https://smartconsumer.org.in/01/<GTIN>/10/<batch>`). Trace links fill product
+name, GTIN, batch, mfg/expiry date, manufacturer, SSCC, net weight and storage
+condition; plain product links (`/01/<GTIN>`) fill only product name, GTIN and
+company because a product page has no batch or expiry data.
+
+**Reader fallback (optional, Settings).** When enabled, links that block
+cross-origin access or render data with JavaScript are sent to `r.jina.ai`,
+which renders the page and returns readable text; the same `Label: value` /
+table parser then fills the fields. It is off by default because it sends the
+scanned URL to a third-party service. Known adapter sites never use it.
 
 Limits of a static build: pages that block cross-origin requests (CORS), need a
-login, or render data only with JavaScript cannot be read. This project has no
-backend, so no proxy is included. Only `http`/`https` URLs are accepted;
-localhost, private IPs and internal hostnames are blocked. Fetched content is
-never executed or inserted into the page, requests time out after 15 s and
-responses are capped at 5 MB. The source URL is shown on screen for
+login, or render data only with JavaScript cannot be read directly. This
+project has no backend; the only helpers are the site adapters above and the
+opt-in reader fallback. Only `http`/`https` URLs are accepted; localhost,
+private IPs and internal hostnames are blocked. Fetched content is never
+executed or inserted into the page, requests time out after 15 s (reader 25 s)
+and responses are capped at 5 MB. The source URL is shown on screen for
 traceability but is not printed on the label.
 
 ---
@@ -104,8 +118,11 @@ selected physical label size.
 All material data, settings and licence information stay on the device.
 Nothing is uploaded to a server. The app works fully offline after the first
 load. When you scan a URL, the browser fetches that page directly from the
-site you named; the URL and any extracted values are kept in memory only and
-are not saved to storage.
+site you named (or from the site's own API for a registered adapter); the URL
+and any extracted values are kept in memory only and are not saved to storage.
+If the optional **Reader fallback** is turned on in Settings, URLs that cannot
+be read directly are sent to `r.jina.ai` for rendering; leave it off to keep
+URLs strictly between this device and the site you scanned.
 
 ---
 
