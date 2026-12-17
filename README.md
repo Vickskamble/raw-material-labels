@@ -54,6 +54,16 @@ does not contain are listed as *not found*; nothing is invented, existing
 values are not overwritten, and an `Approved` status on the page is never
 applied automatically.
 
+**Smart Consumer (GS1 India) links** such as
+`https://smartconsumer.org.in/00/<SSCC>` or
+`https://smartconsumer.org.in/01/<GTIN>/10/<batch>` are read through the site's
+CORS-enabled trace API instead of the page HTML (the page itself is a
+JavaScript app that blocks cross-origin reads). Product name, GTIN, batch,
+mfg/expiry date, manufacturing location, SSCC, net weight and storage condition
+are filled from the trace data. Plain product links (`/01/<GTIN>`) fill only
+product name, GTIN and company, because a product page has no batch or expiry
+data.
+
 Limits of a static build: pages that block cross-origin requests (CORS), need a
 login, or render data only with JavaScript cannot be read. This project has no
 backend, so no proxy is included. Only `http`/`https` URLs are accepted;

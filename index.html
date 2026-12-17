@@ -740,7 +740,7 @@
    Owner key generator: license_key_generator.html
    ============================================================ */
 
-const APP_VERSION = '2.5.3';
+const APP_VERSION = '2.5.4';
 const PERIOD_DAYS = 30;
 const WARN_DAYS = 5;
 /* Free evaluation period on a brand-new install. Set to 0 to require a code
@@ -1930,11 +1930,164 @@ async function extractPdfText(buf) {
   }
 }
 
+/* ============================================================
+   Smart Consumer (GS1 India / DataKart Trace) links
+   smartconsumer.org.in pages are a JavaScript app: the HTML is an
+   empty shell and the site blocks cross-origin page reads (CORS).
+   Its public trace API does send CORS headers, so the trace or
+   product JSON is requested directly and mapped to label fields.
+   ============================================================ */
+const SMARTCONSUMER_ORIGIN = 'https://smartconsumer.org.in';
+
+/* Returns the API endpoints for a Smart Consumer URL, or null when the
+   link is some other site. GS1 trace links (/00/<sscc>, /01/<gtin>/10/<batch>
+   and their /21/, /91/ variants) use the trace API; plain product pages
+   (/01/<gtin> or /gtin/<gtin>) use the product detail API. */
+function smartConsumerApi(rawUrl) {
+  let u;
+  try { u = new URL(rawUrl); } catch (e) { return null; }
+  const host = u.hostname.toLowerCase();
+  if (host !== 'smartconsumer.org.in' && host !== 'www.smartconsumer.org.in') return null;
+
+  const path = u.pathname.replace(/\/+$/, '') || '/';
+  let segs;
+  try { segs = path.split('/').filter(Boolean).map(decodeURIComponent); } catch (e) { return null; }
+  const canonical = SMARTCONSUMER_ORIGIN + path + (u.search || '');
+
+  const ai = segs[0];
+  const gtin = (ai === '01' || ai === 'gtin') && /^\d{8,14}$/.test(segs[1] || '') ? segs[1] : '';
+  const isTrace = (ai === '00' && segs.length >= 2) ||
+    (ai === '01' && !!gtin && segs.length > 2 && ['10', '21', '91'].indexOf(segs[2]) !== -1);
+
+  return {
+    gtin: gtin,
+    traceUrl: isTrace ? SMARTCONSUMER_ORIGIN + '/trace/get_authenticate_url?url=' + encodeURIComponent(canonical) : '',
+    productUrl: gtin ? SMARTCONSUMER_ORIGIN + '/trace/product_detail?scan_type=websc&gtin=' + encodeURIComponent(gtin) : ''
+  };
+}
+
+async function fetchJsonSource(apiUrl) {
+  if (!navigator.onLine) throw { code: 'offline' };
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => { try { ctrl.abort(); } catch (e) { /* ignore */ } }, URL_TIMEOUT_MS);
+  try {
+    let res;
+    try {
+      res = await fetch(apiUrl, {
+        method: 'GET',
+        mode: 'cors',
+        credentials: 'omit',
+        redirect: 'follow',
+        signal: ctrl.signal,
+        headers: { 'Accept': 'application/json' }
+      });
+    } catch (err) {
+      throw { code: err && err.name === 'AbortError' ? 'timeout' : 'cors' };
+    }
+    if (res.status === 401 || res.status === 403) throw { code: 'login' };
+    if (!res.ok) return { ok: false, status: res.status };
+    try {
+      return { ok: true, data: await res.json() };
+    } catch (err) {
+      throw { code: err && err.name === 'AbortError' ? 'timeout' : 'bad_json' };
+    }
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/* Trace response: labelled pairs such as product_name, batch, manufacturing_date,
+   expiry_date, gtin, manufacturing_location, sscc plus additional_fields rows. */
+function smartConsumerTraceFields(data) {
+  const fields = {};
+  const put = (key, value) => {
+    if (!key || fields[key]) return;
+    const clean = cleanSourceValue(value, key);
+    if (clean) fields[key] = clean;
+  };
+  const valueOf = v => (v && typeof v === 'object' && !Array.isArray(v)) ? v.value : v;
+
+  const MAIN = {
+    gtin: 'code', product_name: 'name', batch: 'batch',
+    manufacturing_date: 'mfg', expiry_date: 'exp', retest_date: 'retest',
+    manufacturing_location: 'mfr'
+  };
+  Object.keys(MAIN).forEach(k => put(MAIN[k], valueOf(data[k])));
+  const sscc = valueOf(data.sscc);
+  if (sscc) put('drum', 'SSCC ' + String(sscc).trim());
+
+  Object.keys(data).forEach(k => {
+    if (MAIN[k] || k === 'sscc' || k === 'status' || k === 'additional_fields') return;
+    const key = mapUrlKey(k);
+    if (key && key !== 'status') put(key, valueOf(data[k]));
+  });
+
+  const extra = Array.isArray(data.additional_fields) ? data.additional_fields : [];
+  extra.forEach(item => {
+    if (!item || typeof item !== 'object') return;
+    const rawLabel = item.label || item.field_name || '';
+    const label = normalizeSourceKey(rawLabel);
+    if (!label) return;
+    if (label.indexOf('netweight') === 0 || label.indexOf('netquantity') === 0) {
+      put('qty', String(item.value == null ? '' : item.value).replace(/\s*\/\s*/g, ' '));
+      return;
+    }
+    const key = mapUrlKey(rawLabel);
+    if (key && key !== 'status') put(key, item.value);
+  });
+  return fields;
+}
+
+/* Product detail response: product name, GTIN and owning company only
+   (a plain product page has no batch or expiry data). */
+function smartConsumerProductFields(json) {
+  const list = Array.isArray(json) ? json : (json && Array.isArray(json.data) ? json.data : []);
+  const p = list[0];
+  if (!p || typeof p !== 'object' || p.error) return {};
+  const name = String(p.name || '');
+  if (/barcode is invalid/i.test(name)) return {};
+  const fields = {};
+  const put = (key, value) => {
+    if (!key || fields[key]) return;
+    const clean = cleanSourceValue(value, key);
+    if (clean) fields[key] = clean;
+  };
+  put('code', p.gtin);
+  put('name', name);
+  put('mfr', (p.company_detail && p.company_detail.name) || p.brand);
+  return fields;
+}
+
+async function extractSmartConsumer(api) {
+  try {
+    if (api.traceUrl) {
+      const res = await fetchJsonSource(api.traceUrl);
+      if (res.ok && res.data && res.data.status === true && res.data.data) {
+        const fields = smartConsumerTraceFields(res.data.data);
+        if (Object.keys(fields).length) return { state: 'ok', format: 'json', fields: fields, status: null };
+      }
+    }
+    if (api.productUrl) {
+      const res = await fetchJsonSource(api.productUrl);
+      if (res.ok) {
+        const fields = smartConsumerProductFields(res.data);
+        if (Object.keys(fields).length) return { state: 'ok', format: 'json', fields: fields, status: null };
+      }
+    }
+    return { state: 'error', code: 'no_data' };
+  } catch (err) {
+    return { state: 'error', code: (err && err.code) || 'unknown' };
+  }
+}
+
 async function extractUrl(raw) {
   const check = validateUrlForFetch(raw);
   if (!check.ok) return { state: 'error', code: check.code };
 
   try {
+    const smart = smartConsumerApi(check.url);
+    if (smart) return await extractSmartConsumer(smart);
+
     const resource = await fetchSourceRaw(check.url);
     const format = detectSourceFormat(resource.type, resource.buf);
     if (format === 'unsupported') return { state: 'error', code: 'unsupported' };
